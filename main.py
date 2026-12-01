@@ -15,7 +15,12 @@ Strategy: "TWAP core + dip-scalp sleeve" (long only, $1,000 paper).
      cycled: sell $110 when the close prints a new 12-bar high, buy it
      back with all the sleeve cash when the close prints a new 12-bar low,
      when it has pulled back 12 bps from the sleeve's sell price, or when
-     20 bars have passed without a sleeve fill. The sleeve is a
+     20 bars have passed without a sleeve fill. The 20-bar-idle buy-back
+     is the only trigger that can fire while price is still rising, so it
+     is gated on the 20-bar EMA: if the close is above its 20-bar EMA and
+     neither the new-low nor the pullback trigger has fired, the sleeve
+     waits instead of chasing the rally and re-enters when price comes
+     back to or below trend. The sleeve is a
      mean-reversion scalp on the 1-minute noise (1-minute returns are
      strongly mean-reverting on this pool; deep dips below the 20-bar EMA
      bounce +17 bps over the next 10 bars on average), sized at $110 so
@@ -27,8 +32,9 @@ Why this shape: a round trip at full $1,000 size costs ~40 bps while the
 typical 1-minute move is only ~7.5 bps, so frequent full-size trading
 bleeds out; a small sleeve keeps the 20-trade bar cheap (about $0.15 per
 round trip) while the core rides whatever drift the window has. Every
-decision is integer arithmetic on the bars and the account the harness
-sends, so two runs on the same data produce the same orders.
+decision is deterministic arithmetic on the bars and the account the
+harness sends (integers, plus one float EMA recursion over the same bar
+sequence), so two runs on the same data produce the same orders.
 
 Protocol: agent-fun/bars-replay/v1, standard library only. Run by the
 grader as ``python3 -P -s /bot/main.py`` with ``PYTHONHASHSEED=0``.
@@ -59,6 +65,8 @@ SELL_IDLE_BARS = 20
 BUY_IDLE_BARS = 20
 #: Pullback from the sleeve's sell price that triggers a buy-back, in bps.
 REBUY_DROP_BPS = 12
+#: EMA span gating the idle-forced sleeve buy-back (see module docstring).
+EMA_SPAN = 20
 #: Max slippage vs the decision close, in bps (1%: a 1-minute bar never
 #: gaps that far on this pool, so a fill is essentially never refused).
 MAX_SLIPPAGE_BPS = 100
@@ -79,6 +87,7 @@ class DipRider:
         self.twap_sent = 0
         self.last_fill_seq = -10 ** 9
         self.sold_at = None
+        self.ema20 = None
 
     def qty_for_value(self, value_quote_units, price):
         """Quantity of the symbol worth value_quote_units at price (ints)."""
@@ -96,6 +105,16 @@ class DipRider:
             self.closes.append(int(bar["c"]))
             self.highs.append(int(bar["h"]))
             self.lows.append(int(bar["l"]))
+            # 20-bar EMA of closes: seeded with the mean of the first 20
+            # closes, then the usual 2/(span+1) recursion. Pure float
+            # arithmetic on the same bar sequence, so still deterministic.
+            if self.ema20 is None:
+                if len(self.closes) >= EMA_SPAN:
+                    self.ema20 = sum(self.closes[-EMA_SPAN:]) / EMA_SPAN
+            else:
+                self.ema20 += (
+                    2.0 / (EMA_SPAN + 1) * (self.closes[-1] - self.ema20)
+                )
             fresh = True
         if state.warming_up or not fresh:
             return []
@@ -120,18 +139,25 @@ class DipRider:
 
         # 2a. Sleeve buy-back: we hold sleeve cash, buy it back on a new
         # 12-bar low, on a 12 bps pullback from the sell price, or after
-        # 20 bars without a sleeve fill.
+        # 20 bars without a sleeve fill. The idle trigger alone is gated:
+        # if price is still above its 20-bar EMA (and neither the low nor
+        # the pullback fired), the sleeve waits instead of chasing a
+        # rally; it re-enters once price dips back to or below trend.
         if state.cash >= self.min_notional:
             low = min(self.lows[-LOOKBACK:])
             pulled_back = (
                 self.sold_at is not None
                 and close * 10_000 <= self.sold_at * (10_000 - REBUY_DROP_BPS)
             )
-            if (
-                close <= low
-                or pulled_back
-                or state.seq - self.last_fill_seq >= BUY_IDLE_BARS
-            ):
+            idle = state.seq - self.last_fill_seq >= BUY_IDLE_BARS
+            chasing = (
+                idle
+                and not pulled_back
+                and close > low
+                and self.ema20 is not None
+                and close > self.ema20
+            )
+            if (close <= low or pulled_back or idle) and not chasing:
                 self.last_fill_seq = state.seq
                 self.sold_at = None
                 return [

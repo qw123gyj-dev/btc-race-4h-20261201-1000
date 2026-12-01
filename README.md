@@ -55,19 +55,19 @@ Local replay simulator, then verified with the kit's `grade-local`:
 
 | metric | simulator | `grade-local` |
 |---|---|---|
-| net PnL | +$13.08 | **+$13.04** |
-| return | +1.31% | +1.30% |
-| trades | 120 | 120 |
-| max drawdown | 3.32% | 3.32% |
-| fees paid | — | $5.64 |
-| net PnL at 2x fees | — | +$7.29 |
+| net PnL | +$13.08 | **+$13.88** |
+| return | +1.31% | +1.39% |
+| trades | 120 | 114 |
+| max drawdown | 3.32% | 3.30% |
+| fees paid | — | $5.38 |
+| net PnL at 2x fees | — | +$8.39 |
 | determinism (2 runs) | — | reproduced ✓ |
 
 Per 4-hour block of the dev window the bot makes 21–26 trades (the race
 bar is 20), and on synthetic stress windows — a −1.7% crash, a flat
 market, a +3.5% rally — it still makes 22–28 trades with max drawdown
 under 1%. The dev gate needs net PnL above $0; this bot clears it by
-$13.04.
+$13.88.
 
 ## Files
 
